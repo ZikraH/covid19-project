@@ -1,0 +1,352 @@
+---
+title: "COVID-19"
+date: "2025-03-04"
+output:
+  pdf_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(lubridate)
+```
+# Introduction
+
+This report aims to analyze the effects of COVID-19 on the population. Since 2020, the virus has wreaked havoc around the world, and I would like to investigate whether the cases have indeed slowed down in recent years.
+
+## Import Data
+
+The data is taken from the publicly available Johns Hopkins Github site. The files contain all the known COVID-19 cases and deaths per day since 1/22/20 until 3/9/23, on both a global level and within the US.
+
+```{r get_data}
+#get data from the four files
+url_in <- "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/master/csse_covid_19_data/csse_covid_19_time_series/"
+file_names <- c("time_series_covid19_confirmed_US.csv",  "time_series_covid19_confirmed_global.csv", "time_series_covid19_deaths_US.csv",  "time_series_covid19_deaths_global.csv")
+urls <- str_c(url_in,file_names)
+```
+
+```{r import_data, message = FALSE}
+#Assign variable names
+US_cases <-read_csv(urls[1])
+global_cases <- read_csv(urls[2])
+US_deaths <- read_csv(urls[3])
+global_deaths <- read_csv(urls[4])
+```
+
+## Global Trends
+
+Before analyzing, we clean up the date to be more easily understood and readable, also combining both the cases and deaths into one set.
+
+```{r tidy_global_data}
+# tidy up data to turn the date columns into rows. Total columns should be four for each global_cases and global_deaths: 'Province/State', 'Country/Region', date, cases/deaths
+global_cases <- global_cases %>%
+    pivot_longer(cols = -c('Province/State','Country/Region',Lat,Long),
+               names_to = "date",
+               values_to = "cases") %>%
+  select(-c(Lat,Long))
+
+global_deaths <- global_deaths %>%
+    pivot_longer(cols = -c('Province/State','Country/Region',Lat,Long),
+               names_to = "date",
+               values_to = "deaths") %>%
+  select(-c(Lat,Long))
+```
+
+```{r join_global}
+global <- global_cases %>%
+  full_join(global_deaths) %>%
+  rename (Country_Region = 'Country/Region', Province_State = 'Province/State') %>%
+  mutate(date = mdy(date))
+
+global <- global %>% filter (cases>0)
+```
+
+While the US sets of data includes the total population, the global sets do not, so we join another set of data (also from the Johns Hopkins website) that does include the global population.
+
+```{r global_transform}
+# Adding the "Combined_Key" column that exists in the US dataset.
+global <- global %>%
+  unite("Combined_Key",
+        c(Province_State, Country_Region),
+        sep = ", ",
+        na.rm = TRUE,
+        remove = FALSE)
+
+# lookup global population data and join it to global
+uid_lookup_url <- "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/master/csse_covid_19_data/UID_ISO_FIPS_LookUp_Table.csv"
+uid <- read_csv(uid_lookup_url) %>%
+  select(-c(Lat, Long_, Combined_Key, code3, iso2, iso3, Admin2))
+
+global <- global %>%
+  left_join(uid, by = c("Province_State", "Country_Region")) %>%
+  select(-c(UID, FIPS)) %>%
+  select(Province_State, Country_Region, date, cases, deaths, Population, Combined_Key)
+```
+The following code may take time to run. It is a visualization of global COVID-19 trends and thus contains a very large amount of data.
+```{r data_visualization_global}
+#summarizing global cases and deaths
+global_by_country <- global %>%
+  group_by(Country_Region, date) %>%
+  summarize(cases = sum(cases), deaths = sum(deaths), Population = sum(Population)) %>%
+  mutate(deaths_per_mill = deaths *1000000 / Population) %>%
+  select(Country_Region, date, cases, deaths, deaths_per_mill, Population) %>%
+  ungroup()
+
+global_by_country %>%
+  filter(cases > 0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_point(aes(color = "cases")) + 
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = "Global COVID19 Cases and Deaths", y = NULL) + 
+  guides(x = guide_axis(angle = 45))
+```
+As we can see, global cases seem to have gone very high towards the beginning of the pandemic, and the rate of cases seems to have decelerated. However, with this many data points, one look at a plot is not enough to make conclusions.
+
+Lets compare this with a specific country. For this report, I will focus on India.
+
+```{r us_by_country}
+country <- "India"
+global_by_country %>%
+  filter(Country_Region == country) %>%
+  filter(cases>0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_line(aes(color = "cases")) +
+  geom_point(aes(color = "cases")) + 
+  geom_line(aes(y = deaths, color = "deaths")) +
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = str_c("COVID19 in ",country), y = NULL) +
+  guides(x = guide_axis(angle = 45))
+```
+This shows a similar trend to the global cases, but let's dig a little deeper and focus only on the new cases and deaths per day.
+
+```{r new_cases_global_country}
+global_by_country <- global_by_country %>%
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths))
+
+state <- "India"
+global_by_country %>%
+  filter(Country_Region == country) %>%
+  filter(cases>0) %>%
+  ggplot(aes(x = date, y = new_cases)) +
+  geom_line(aes(color = "new_cases")) +
+  geom_point(aes(color = "new_cases")) + 
+  geom_line(aes(y = new_deaths, color = "new_deaths")) +
+  geom_point(aes(y = new_deaths, color = "new_deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = str_c("COVID19 in ",state), y = NULL) +
+  guides(x = guide_axis(angle = 45))
+```
+This plot gives a much better idea of how COVID-19 cases have changed throughout the years in India. In 2020 there was an extreme rise of cases and deaths every day, then towards the latter half of the year there is a fall. While the general trend is lesser and lesser cases and deaths, there is still a spike in 2021 and two peaks in 2022.
+
+Going back to global trends, lets look at what countries have been effected the most or least.
+```{r analyze_global_country}
+global_country_totals <- global_by_country %>%
+  group_by(Country_Region) %>%
+  summarize(deaths = max(deaths), cases = max(cases), 
+            Population = max(Population),
+            cases_per_thou = 1000 * cases/Population,
+            deaths_per_thou = 1000 * deaths/Population) %>%
+  filter(cases>0, Population > 0)
+
+global_country_totals %>%
+  slice_min(deaths_per_thou, n = 10) %>%
+  select(deaths_per_thou, cases_per_thou, everything())
+
+global_country_totals %>%
+  slice_max(deaths_per_thou, n = 10) %>%
+  select(deaths_per_thou, cases_per_thou, everything())
+```
+```{r lm_global_cases}
+glo_model <- lm(deaths_per_thou ~ cases_per_thou, data = global_country_totals)
+summary(glo_model)
+
+#To find min and max cases per thousand
+global_country_totals %>% slice_min(cases_per_thou)
+global_country_totals %>% slice_max(cases_per_thou)
+```
+We see that the minimum number of cases per thousand is minuscule, and the maximum rounds to 696. We will use this for the linear regression model.
+
+```{r global_predictions}
+x_grid <- seq(1, 696)
+new_df <- tibble(cases_per_thou = x_grid)
+
+global_tot_w_pred <- global_country_totals %>% mutate(pred = predict(glo_model))
+
+global_tot_w_pred %>%
+  ggplot() +
+  geom_point(aes(x = cases_per_thou, y = deaths_per_thou), color = "blue") +
+  geom_point(aes(x = cases_per_thou, y = pred), color = "red")
+```
+
+## US Trends
+
+Now let's take a look at COVID-19 trends in the US. Again, we tidy the data similarly to the global data.
+```{r tidy_US_data}
+#tidy US data so each case has its own row with 6 columns; admin2(county), province/state, country/region, combined_key (county and state), date, and cases
+
+US_cases <- US_cases %>%
+    pivot_longer(cols = -c(UID:Combined_Key),
+               names_to = "date",
+               values_to = "cases")%>%
+  select(Admin2:cases) %>%
+  mutate(date = mdy(date)) %>%
+  select(-c(Lat, Long_))
+
+# us_deaths has 7 cols, admin2, province/state, country/region, combined_key, population, date, and deaths
+US_deaths <- US_deaths %>%
+    pivot_longer(cols = -c(UID:Population),
+               names_to = "date",
+               values_to = "deaths")%>%
+  select(Admin2:deaths) %>%
+  mutate(date = mdy(date)) %>%
+  select(-c(Lat, Long_))
+```
+
+```{r join_US}
+US <- US_cases %>%
+  full_join(US_deaths)
+```
+Again, let's plot the data to see how COVID19 cases have changed throughout the years.
+```{r data_visualization_US}
+#summarizing us cases and deaths
+US_by_state <- US %>%
+  group_by(Province_State, Country_Region, date) %>%
+  summarize(cases = sum(cases), deaths = sum(deaths), Population = sum(Population)) %>%
+  mutate(deaths_per_mill = deaths *1000000 / Population) %>%
+  select(Province_State, Country_Region, date, cases, deaths, deaths_per_mill, Population) %>%
+  ungroup()
+
+US_totals <- US_by_state %>%
+  group_by(Country_Region, date) %>%
+  summarize(cases = sum(cases), deaths = sum(deaths), Population = sum(Population)) %>%
+  mutate(deaths_per_mill = deaths *1000000 / Population) %>%
+  select(Country_Region, date, cases, deaths, deaths_per_mill, Population) %>%
+  ungroup()
+
+US_totals %>%
+  filter(cases > 0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_line(aes(color = "cases")) +
+  geom_point(aes(color = "cases")) + 
+  geom_line(aes(y = deaths, color = "deaths")) +
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = "COVID19 in US", y = NULL) + 
+  guides(x = guide_axis(angle = 45))
+```
+This follows the same general trend of the global cases.
+
+This report will now analyze cases specific to Colorado.
+```{r us_by_state}
+state <- "Colorado"
+US_by_state %>%
+  filter(Province_State == state) %>%
+  filter(cases>0) %>%
+  ggplot(aes(x = date, y = cases)) +
+  geom_line(aes(color = "cases")) +
+  geom_point(aes(color = "cases")) + 
+  geom_line(aes(y = deaths, color = "deaths")) +
+  geom_point(aes(y = deaths, color = "deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = str_c("COVID19 in ",state), y = NULL) +
+  guides(x = guide_axis(angle = 45))
+
+```
+Again, let us compare this to the new cases and deaths per day.
+```{r new_cases_US}
+US_totals <- US_totals %>%
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths))
+
+US_totals %>%
+  filter(cases > 0) %>%
+  ggplot(aes(x = date, y = new_cases)) +
+  geom_line(aes(color = "new_cases")) +
+  geom_point(aes(color = "new_cases")) + 
+  geom_line(aes(y = new_deaths, color = "new_deaths")) +
+  geom_point(aes(y = new_deaths, color = "new_deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = "COVID19 in US", y = NULL) + 
+  guides(x = guide_axis(angle = 45))
+```
+
+```{r new_cases_US_state}
+US_by_state <- US_by_state %>%
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths))
+
+state <- "Colorado"
+US_by_state %>%
+  filter(Province_State == state) %>%
+  filter(cases>0) %>%
+  ggplot(aes(x = date, y = new_cases)) +
+  geom_line(aes(color = "new_cases")) +
+  geom_point(aes(color = "new_cases")) + 
+  geom_line(aes(y = new_deaths, color = "new_deaths")) +
+  geom_point(aes(y = new_deaths, color = "new_deaths")) +
+  scale_y_log10() +
+  theme(legend.position="bottom") +
+  labs(title = str_c("COVID19 in ",state), y = NULL) +
+  guides(x = guide_axis(angle = 45))
+```
+Colorado seems to follow the same general trend as the US. It's important to note, however, that in 2023 in Colorado the number of new deaths per day has decreased more than the new cases, indicating that perhaps medical services have improved or more people have access to the vaccine.
+
+Looking at which states have the most or least cases:
+```{r analyze_US_state}
+US_state_totals <- US_by_state %>%
+  group_by(Province_State) %>%
+  summarize(deaths = max(deaths), cases = max(cases), 
+            Population = max(Population),
+            cases_per_thou = 1000 * cases/Population,
+            deaths_per_thou = 1000 * deaths/Population) %>%
+  filter(cases>0, Population > 0)
+
+US_state_totals %>%
+  slice_min(deaths_per_thou, n = 10) %>%
+  select(deaths_per_thou, cases_per_thou, everything())
+
+US_state_totals %>%
+  slice_max(deaths_per_thou, n = 10) %>%
+  select(deaths_per_thou, cases_per_thou, everything())
+```
+
+```{r lm_us_cases}
+US_model <- lm(deaths_per_thou ~ cases_per_thou, data = US_state_totals)
+summary(US_model)
+
+#To find min and max cases per thou
+US_state_totals %>% slice_min(cases_per_thou)
+US_state_totals %>% slice_max(cases_per_thou)
+```
+
+```{r lm_us_predictions}
+x_grid <- seq(140, 440)
+new_df <- tibble(cases_per_thou = x_grid)
+
+US_tot_w_pred <- US_state_totals %>% mutate(pred = predict(US_model))
+
+US_tot_w_pred %>%
+  ggplot() +
+  geom_point(aes(x = cases_per_thou, y = deaths_per_thou), color = "blue") +
+  geom_point(aes(x = cases_per_thou, y = pred), color = "red")
+```
+
+# Sources of bias
+As someone with an Indian background, I specifically chose to focus on COVID-19 in India due to my own sentimentality. I chose to focus on Colorado for similar reasons as I grew up there. My background and ethnicity can definitely be sources of bias since I would not have focused on these places were it not for them.
+
+However, it is important to acknowledge the spread of COVID-19 no matter where it is.
+
+Another source of bias which is external to myself is how the cases were reported, and how accurate they are. Less developed areas where communication is slow may not be able to report accurately the number of cases and deaths per day, for example.
+
+# Conclusion
+Both the global and US have shown similar trends: COVID-19 was spreading quickly in 2020, and the rate has slowed down and sped up at various points, though by 2023 it has slowed down significantly. While it is still spreading, the rate is much slower.
